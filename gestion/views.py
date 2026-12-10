@@ -2015,8 +2015,9 @@ def _inscrire_ou_liste_attente_lien(seance, personne, covoiturage='', lieu_covoi
     si le plafond est atteint. Retourne un dict compatible JsonResponse.
     """
     with transaction.atomic():
-        # Verrouille la séance pour éviter les courses au 46e inscrit
-        Seance.objects.select_for_update().filter(pk=seance.pk).first()
+        # Verrouille la séance (order_by() vide pour éviter le LEFT JOIN
+        # induit par Meta.ordering=['-date','lieu'], incompatible avec FOR UPDATE).
+        Seance.objects.select_for_update(of=('self',)).filter(pk=seance.pk).order_by().get()
 
         inscription = InscriptionSeance.objects.filter(seance=seance, personne=personne).first()
         if inscription:
