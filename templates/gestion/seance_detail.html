@@ -508,6 +508,7 @@
                         <th>Statut</th>
                         <th>Date d'établissement du CACI</th>
                         <th>Adhérent</th>
+                        <th>Date d'inscription</th>
                         <th>Rôle pour la séance</th>
                         <th>Actions</th>
                     </tr>
@@ -526,6 +527,7 @@
                         <td>{{ ins.personne.get_statut_display }}</td>
                         <td>{% if ins.personne.date_delivrance_caci %}{{ ins.personne.date_delivrance_caci|date:"d/m/Y" }}{% else %}-{% endif %}</td>
                         <td>{% if ins.is_adherent %}Oui{% else %}Non{% endif %}</td>
+                        <td>{{ ins.date_inscription|date:"d/m/Y H:i" }}</td>
                         <td>
                             <select class="form-select form-select-sm role-pour-seance" data-inscription-id="{{ ins.id }}" style="min-width: 200px;">
                                 <option value="encadrant" {% if ins.role_pour_seance == 'encadrant' %}selected{% endif %}>Encadrant</option>
@@ -554,6 +556,8 @@
                         <td>{{ ins.personne.get_statut_display }}</td>
                         <td>{% if ins.personne.date_delivrance_caci %}{{ ins.personne.date_delivrance_caci|date:"d/m/Y" }}{% else %}-{% endif %}</td>
                         <td>{% if ins.is_adherent %}Oui{% else %}Non{% endif %}</td>
+                        <td>{{ ins.date_inscription|date:"d/m/Y H:i" }}</td>
+                        <td></td>
                         <td>
                             <a href="{% url 'suivi_formation_eleve_pdf' ins.personne.pk %}" target="_blank" class="btn btn-sm btn-outline-danger me-1" title="PDF suivi élève">
                                 <i class="fas fa-file-pdf"></i>

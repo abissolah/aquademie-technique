@@ -710,7 +710,9 @@ class SeanceDetailView(LoginRequiredMixin, DetailView):
         # Ajouter toutes les séances pour la liste déroulante de duplication
         context['toutes_seances'] = Seance.objects.filter(type=seance.type).order_by('-date', 'lieu')
         # Ajout pour affichage des inscrits et du covoiturage
-        inscriptions = seance.inscriptions.select_related('personne').all()
+        inscriptions = seance.inscriptions.select_related('personne').order_by(
+            'personne__nom', 'personne__prenom'
+        )
         # Ajout de la propriété is_adherent pour chaque inscription
         for ins in inscriptions:
             ins.is_adherent = getattr(ins.personne, 'type_personne', None) == 'adherent'
