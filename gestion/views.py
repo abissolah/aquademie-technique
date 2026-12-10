@@ -33,7 +33,24 @@ import shutil
 import logging
 import time
 
-from .models import Adherent, Section, Competence, GroupeCompetence, Seance, Evaluation, LienEvaluation, Palanquee, Lieu, LienInscriptionSeance, InscriptionSeance, Exercice
+from .models import (
+    Adherent,
+    Section,
+    Competence,
+    GroupeCompetence,
+    Seance,
+    Evaluation,
+    LienEvaluation,
+    Palanquee,
+    Lieu,
+    LienInscriptionSeance,
+    InscriptionSeance,
+    ListeAttenteSeance,
+    Exercice,
+    MAX_INSCRITS_SEANCE_LIEN,
+    MESSAGE_LISTE_ATTENTE_PROPOSEE,
+)
+from django.db import transaction
 from .forms import AdherentForm, SectionForm, CompetenceForm, GroupeCompetenceForm, SeanceForm, EvaluationBulkForm, PalanqueeForm, NonAdherentInscriptionForm, AdherentPublicForm, ExerciceForm, ExerciceEvaluationForm, AdminInscriptionSeanceForm, AffectationSectionMasseForm, CommunicationSeanceForm, CommunicationAdherentsForm, GenererLienInscriptionForm
 from .utils import (
     envoyer_lien_evaluation,
@@ -725,6 +742,11 @@ class SeanceDetailView(LoginRequiredMixin, DetailView):
         context['nb_total_inscrits'] = len(inscriptions)
         context['nb_encadrants'] = len(inscrits_encadrants)
         context['nb_eleves'] = len(inscrits_eleves)
+        liste_attente = seance.liste_attente.select_related('personne').all()
+        for attente in liste_attente:
+            attente.is_adherent = getattr(attente.personne, 'type_personne', None) == 'adherent'
+        context['liste_attente'] = liste_attente
+        context['nb_liste_attente'] = len(liste_attente)
         context['covoiturage_propose'] = [i for i in inscriptions if i.covoiturage == 'propose']
         context['covoiturage_besoin'] = [i for i in inscriptions if i.covoiturage == 'besoin']
         # Ajouter toutes les séances pour la liste déroulante de duplication
@@ -1960,7 +1982,110 @@ def inscription_seance_uuid(request, uuid):
     now = timezone.now()
     if now > lien.date_expiration:
         return render(request, 'gestion/inscription_expiree.html', {'seance': lien.seance})
-    return render(request, 'gestion/inscription_seance.html', {'seance': lien.seance, 'lien': lien})
+    seance = lien.seance
+    return render(request, 'gestion/inscription_seance.html', {
+        'seance': seance,
+        'lien': lien,
+        'inscriptions_completes': seance.inscriptions.count() >= MAX_INSCRITS_SEANCE_LIEN,
+        'max_inscrits': MAX_INSCRITS_SEANCE_LIEN,
+    })
+
+
+def _envoyer_mail_inscription_seance(request, seance, personne, lien, liste_attente=False):
+    if not personne.email:
+        return
+    from django.core.mail import EmailMessage
+    if liste_attente:
+        subject = f"Liste d'attente — séance du {seance.date.strftime('%d/%m/%Y')}"
+        template = 'gestion/email_confirmation_liste_attente.txt'
+        context = {'seance': seance, 'personne': personne}
+    else:
+        subject = f"Confirmation d'inscription à la séance du {seance.date.strftime('%d/%m/%Y')}"
+        template = 'gestion/email_confirmation_inscription.txt'
+        url = request.build_absolute_uri(f"/inscription/{lien.uuid}/")
+        context = {'seance': seance, 'personne': personne, 'url': url}
+    message = render_to_string(template, context)
+    email = EmailMessage(subject, message, None, [personne.email])
+    email.send(fail_silently=True)
+
+
+def _inscrire_ou_liste_attente_lien(seance, personne, covoiturage='', lieu_covoiturage='', liste_attente=False):
+    """
+    Crée une inscription via le lien public, ou propose / enregistre une liste d'attente
+    si le plafond est atteint. Retourne un dict compatible JsonResponse.
+    """
+    with transaction.atomic():
+        # Verrouille la séance pour éviter les courses au 46e inscrit
+        Seance.objects.select_for_update().filter(pk=seance.pk).first()
+
+        inscription = InscriptionSeance.objects.filter(seance=seance, personne=personne).first()
+        if inscription:
+            inscription.covoiturage = covoiturage or ''
+            inscription.lieu_covoiturage = lieu_covoiturage or ''
+            inscription.save(update_fields=['covoiturage', 'lieu_covoiturage'])
+            return {
+                'success': True,
+                'message': 'Inscription mise à jour.',
+                'liste_attente': False,
+                'envoyer_mail': False,
+            }
+
+        nb_inscrits = InscriptionSeance.objects.filter(seance=seance).count()
+        attente = ListeAttenteSeance.objects.filter(seance=seance, personne=personne).first()
+
+        # Place disponible : inscription normale (retire aussi d'une éventuelle liste d'attente)
+        if nb_inscrits < MAX_INSCRITS_SEANCE_LIEN:
+            InscriptionSeance.objects.create(
+                seance=seance,
+                personne=personne,
+                covoiturage=covoiturage or '',
+                lieu_covoiturage=lieu_covoiturage or '',
+            )
+            ListeAttenteSeance.objects.filter(seance=seance, personne=personne).delete()
+            return {
+                'success': True,
+                'liste_attente': False,
+                'envoyer_mail': True,
+                'message': 'Inscription réussie ! Un email de confirmation vous a été envoyé.',
+            }
+
+        # Complet
+        if not liste_attente:
+            if attente:
+                return {
+                    'success': False,
+                    'message': "Vous êtes déjà inscrit(e) sur la liste d'attente de cette séance.",
+                    'deja_liste_attente': True,
+                }
+            return {
+                'success': False,
+                'liste_attente_proposee': True,
+                'message': MESSAGE_LISTE_ATTENTE_PROPOSEE,
+            }
+
+        created_attente = False
+        if attente:
+            attente.covoiturage = covoiturage or ''
+            attente.lieu_covoiturage = lieu_covoiturage or ''
+            attente.save(update_fields=['covoiturage', 'lieu_covoiturage'])
+        else:
+            ListeAttenteSeance.objects.create(
+                seance=seance,
+                personne=personne,
+                covoiturage=covoiturage or '',
+                lieu_covoiturage=lieu_covoiturage or '',
+            )
+            created_attente = True
+        return {
+            'success': True,
+            'liste_attente': True,
+            'envoyer_mail': created_attente,
+            'message': (
+                "Vous avez été inscrit(e) sur la liste d'attente. "
+                "Vous serez contacté(e) en cas de désistement."
+            ),
+        }
+
 
 @csrf_exempt
 @require_POST
@@ -1970,32 +2095,27 @@ def api_inscrire_membre_app(request):
         data = json.loads(request.body)
         uuid = data.get('uuid')
         membre_id = data.get('membre_id')
+        liste_attente = bool(data.get('liste_attente'))
         lien = LienInscriptionSeance.objects.get(uuid=uuid)
         seance = lien.seance
         membre = Adherent.objects.get(id=membre_id, type_personne='adherent')
-        from .models import InscriptionSeance
-        inscription = InscriptionSeance.objects.filter(seance=seance, personne=membre).first()
-        if not inscription:
-            InscriptionSeance.objects.create(
-                seance=seance,
-                personne=membre,
-                covoiturage=data.get('covoiturage', ''),
-                lieu_covoiturage=data.get('lieu_covoiturage', '')
+        result = _inscrire_ou_liste_attente_lien(
+            seance,
+            membre,
+            covoiturage=data.get('covoiturage', ''),
+            lieu_covoiturage=data.get('lieu_covoiturage', ''),
+            liste_attente=liste_attente,
+        )
+        if result.get('success') and result.get('envoyer_mail'):
+            _envoyer_mail_inscription_seance(
+                request, seance, membre, lien, liste_attente=result.get('liste_attente', False)
             )
-        else:
-            inscription.covoiturage = data.get('covoiturage', '')
-            inscription.lieu_covoiturage = data.get('lieu_covoiturage', '')
-            inscription.save()
-        # Envoi mail confirmation
-        if membre.email:
-            subject = f"Confirmation d'inscription à la séance du {seance.date.strftime('%d/%m/%Y')}"
-            url = request.build_absolute_uri(f"/inscription/{lien.uuid}/")
-            message = render_to_string('gestion/email_confirmation_inscription.txt', {'seance': seance, 'personne': membre, 'url': url})
-            cc_emails = getattr(settings, 'EMAIL_CC_DEFAULT', [])
-            from django.core.mail import EmailMessage
-            email = EmailMessage(subject, message, None, [membre.email])#
-            email.send(fail_silently=True)
-        return JsonResponse({'success': True, 'message': 'Inscription réussie ! Un email de confirmation vous a été envoyé.'})
+            if result.get('liste_attente'):
+                result['message'] = (
+                    "Vous avez été inscrit(e) sur la liste d'attente. "
+                    "Un email de confirmation vous a été envoyé."
+                )
+        return JsonResponse(result)
     except Exception as e:
         return JsonResponse({'success': False, 'message': str(e)})
 
@@ -2007,8 +2127,8 @@ def api_inscrire_non_membre(request):
     seance = lien.seance
     nom = request.POST.get('nom', '').strip()
     prenom = request.POST.get('prenom', '').strip()
+    liste_attente = request.POST.get('liste_attente', '').lower() in ('1', 'true', 'oui', 'yes')
     non_membre = Adherent.objects.filter(type_personne='non_adherent', nom__iexact=nom, prenom__iexact=prenom).first()
-    from .models import InscriptionSeance
     from .forms import PublicNonAdherentInscriptionForm
     debug_msgs = []
     debug_msgs.append(f"POST: {dict(request.POST)}")
@@ -2027,45 +2147,37 @@ def api_inscrire_non_membre(request):
         personne.save()
         form.save_m2m()
         debug_msgs.append(f"Formulaire valide, personne id={personne.id}")
-        # Inscription à la séance
         covoiturage = form.cleaned_data.get('covoiturage', '')
         lieu_covoiturage = form.cleaned_data.get('lieu_covoiturage', '')
-        if not InscriptionSeance.objects.filter(seance=seance, personne=personne).exists():
-            InscriptionSeance.objects.create(
-                seance=seance,
-                personne=personne,
-                covoiturage=covoiturage,
-                lieu_covoiturage=lieu_covoiturage
-            )
-            debug_msgs.append("Inscription créée")
-        else:
-            inscription = InscriptionSeance.objects.filter(seance=seance, personne=personne).first()
-            inscription.covoiturage = covoiturage
-            inscription.lieu_covoiturage = lieu_covoiturage
-            inscription.save()
-            debug_msgs.append("Inscription mise à jour")
-        # Envoi mail confirmation
-        if personne.email:
-            subject = f"Confirmation d'inscription à la séance du {seance.date.strftime('%d/%m/%Y')}"
-            url = request.build_absolute_uri(f"/inscription/{lien.uuid}/")
-            message = render_to_string('gestion/email_confirmation_inscription.txt', {'seance': seance, 'personne': personne, 'url': url})
-            cc_emails = getattr(settings, 'EMAIL_CC_DEFAULT', [])
-            from django.core.mail import EmailMessage
+        result = _inscrire_ou_liste_attente_lien(
+            seance,
+            personne,
+            covoiturage=covoiturage,
+            lieu_covoiturage=lieu_covoiturage,
+            liste_attente=liste_attente,
+        )
+        result['debug'] = debug_msgs
+        if result.get('success') and result.get('envoyer_mail'):
             try:
-                email = EmailMessage(subject, message, None, [personne.email])#, cc=cc_emails
-                email.send(fail_silently=True)
+                _envoyer_mail_inscription_seance(
+                    request, seance, personne, lien, liste_attente=result.get('liste_attente', False)
+                )
                 debug_msgs.append("Mail envoyé")
+                if result.get('liste_attente'):
+                    result['message'] = (
+                        "Vous avez été inscrit(e) sur la liste d'attente. "
+                        "Un email de confirmation vous a été envoyé."
+                    )
             except Exception as mail_e:
                 debug_msgs.append(f"Erreur envoi mail: {str(mail_e)}")
-                print(f"[INSCRIPTION] Erreur envoi mail: {str(mail_e)}") # Log to console
-        return JsonResponse({'success': True, 'message': 'Inscription réussie ! Un email de confirmation vous a été envoyé.', 'debug': debug_msgs})
+                print(f"[INSCRIPTION] Erreur envoi mail: {str(mail_e)}")
+        return JsonResponse(result)
     else:
         debug_msgs.append(f"Form errors: {form.errors}")
         return JsonResponse({'success': False, 'message': 'Erreur : ' + str(form.errors), 'debug': debug_msgs})
 
 @login_required
 def supprimer_inscription_seance(request, inscription_id):
-    from .models import InscriptionSeance
     inscription = get_object_or_404(InscriptionSeance, id=inscription_id)
     seance = inscription.seance
     seance_id = seance.id
@@ -2074,6 +2186,17 @@ def supprimer_inscription_seance(request, inscription_id):
         messages.success(request, "Inscription supprimée avec succès.")
         return redirect(_detail_route_name_for_seance(seance), pk=seance_id)
     return render(request, 'gestion/inscription_confirm_delete.html', {'inscription': inscription})
+
+
+@login_required
+@require_POST
+def supprimer_liste_attente_seance(request, attente_id):
+    attente = get_object_or_404(ListeAttenteSeance, id=attente_id)
+    seance = attente.seance
+    attente.delete()
+    messages.success(request, "Personne retirée de la liste d'attente.")
+    return redirect(_detail_route_name_for_seance(seance), pk=seance.id)
+
 
 @login_required
 def exporter_inscrits_seance(request, seance_id):

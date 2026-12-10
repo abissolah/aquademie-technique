@@ -476,6 +476,14 @@ class LienInscriptionSeance(models.Model):
     def __str__(self):
         return f"Lien pour {self.seance} (expire le {self.date_expiration})"
 
+MAX_INSCRITS_SEANCE_LIEN = 45
+
+MESSAGE_LISTE_ATTENTE_PROPOSEE = (
+    "Le nombre maximum d'inscrits est atteint. "
+    "Si vous le souhaitez, vous pouvez être mis en liste d'attente en cas de désistement."
+)
+
+
 class InscriptionSeance(models.Model):
     COVOITURAGE_CHOICES = [
         ("none", "Je ne souhaite pas de covoiturage"),
@@ -501,6 +509,32 @@ class InscriptionSeance(models.Model):
         unique_together = ('seance', 'personne')
     def __str__(self):
         return f"{self.personne} inscrit à {self.seance} le {self.date_inscription}"
+
+
+class ListeAttenteSeance(models.Model):
+    seance = models.ForeignKey('Seance', on_delete=models.CASCADE, related_name='liste_attente')
+    personne = models.ForeignKey('Adherent', on_delete=models.CASCADE, related_name='listes_attente_seance')
+    date_inscription = models.DateTimeField(auto_now_add=True)
+    covoiturage = models.CharField(
+        max_length=10,
+        choices=InscriptionSeance.COVOITURAGE_CHOICES,
+        blank=True,
+        null=True,
+        verbose_name="Covoiturage",
+    )
+    lieu_covoiturage = models.CharField(
+        max_length=200,
+        blank=True,
+        null=True,
+        verbose_name="Lieu de prise en charge du covoiturage",
+    )
+
+    class Meta:
+        unique_together = ('seance', 'personne')
+        ordering = ['date_inscription']
+
+    def __str__(self):
+        return f"{self.personne} en liste d'attente pour {self.seance} le {self.date_inscription}"
 
 class PalanqueeEleve(models.Model):
     APTITUDE_CHOICES = [

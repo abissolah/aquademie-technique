@@ -10,6 +10,12 @@
                     <h3 class="mb-0">à {{ seance.lieu.nom }} ({{ seance.heure_debut|default:'--'|time:'H:i' }})</h3>
                 </div>
                 <div class="card-body text-center">
+                    {% if inscriptions_completes %}
+                    <div class="alert alert-warning text-start">
+                        Le nombre maximum d'inscrits ({{ max_inscrits }}) est atteint.
+                        Vous pouvez tout de même vous mettre en liste d'attente en cas de désistement.
+                    </div>
+                    {% endif %}
                     <h5 class="mb-4">Êtes-vous adhérent du club APP ?</h5>
                     <div class="d-grid gap-3 d-md-flex justify-content-md-center">
                         <a href="#" id="btn-adherent" class="btn btn-primary btn-lg px-4">Je suis adhérent APP</a>
@@ -297,28 +303,46 @@
     // Chargement initial
     fetchMembres();
     // Inscription AJAX (à compléter côté backend)
-    window.inscrireMembre = function(id) {
+    window.inscrireMembre = function(id, listeAttente) {
         const uuid = "{{ lien.uuid }}";
         const covoiturage = document.getElementById('ad-covoiturage') ? document.getElementById('ad-covoiturage').value : '';
         const lieu_covoiturage = document.getElementById('ad-lieu-covoiturage') ? document.getElementById('ad-lieu-covoiturage').value : '';
+        const infos = document.getElementById('infos-adherent');
         fetch('/api/inscrire-membre-app/', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ uuid: uuid, membre_id: id, covoiturage: covoiturage, lieu_covoiturage: lieu_covoiturage })
+            body: JSON.stringify({
+                uuid: uuid,
+                membre_id: id,
+                covoiturage: covoiturage,
+                lieu_covoiturage: lieu_covoiturage,
+                liste_attente: !!listeAttente
+            })
         })
         .then(r => r.json())
         .then(data => {
+            const existingAlert = infos.querySelector('.alert-inscription-result');
+            if (existingAlert) existingAlert.remove();
             if (data.success) {
-                document.getElementById('infos-adherent').innerHTML += '<div class="alert alert-success mt-3">' + data.message + '</div>';
-                // Désactive le bouton S'inscrire
-                const btn = document.querySelector('#infos-adherent button');
+                infos.insertAdjacentHTML('beforeend', '<div class="alert alert-success alert-inscription-result mt-3">' + data.message + '</div>');
+                const btn = document.getElementById('btn-inscrire-adherent');
+                const btnAttente = document.getElementById('btn-liste-attente-adherent');
                 if (btn) btn.disabled = true;
+                if (btnAttente) btnAttente.disabled = true;
+            } else if (data.liste_attente_proposee) {
+                infos.insertAdjacentHTML(
+                    'beforeend',
+                    '<div class="alert alert-warning alert-inscription-result mt-3">' +
+                        data.message +
+                        '<div class="mt-2"><button type="button" class="btn btn-warning" id="btn-liste-attente-adherent" onclick="inscrireMembre(' + id + ', true)">Oui, m\'inscrire en liste d\'attente</button></div>' +
+                    '</div>'
+                );
             } else {
-                document.getElementById('infos-adherent').innerHTML += '<div class="alert alert-danger mt-3">' + data.message + '</div>';
+                infos.insertAdjacentHTML('beforeend', '<div class="alert alert-danger alert-inscription-result mt-3">' + data.message + '</div>');
             }
         })
         .catch(() => {
-            document.getElementById('infos-adherent').innerHTML += '<div class="alert alert-danger mt-3">Erreur lors de l\'inscription.</div>';
+            infos.insertAdjacentHTML('beforeend', '<div class="alert alert-danger alert-inscription-result mt-3">Erreur lors de l\'inscription.</div>');
         });
     };
 
@@ -528,34 +552,54 @@
         resultDiv.innerHTML = ''; // Vider les messages précédents
         
         // Soumission AJAX
-        const formData = new FormData(formNonAdhérent);
-        formData.append('uuid', "{{ lien.uuid }}");
-        fetch('/api/inscrire-non-membre/', {
-            method: 'POST',
-            body: formData
-        })
-        .then(r => r.json())
-        .then(data => {
-            // Masquer le spinner et réactiver le bouton (sauf en cas de succès)
-            btnSpinner.style.display = 'none';
-            if (data.success) {
-                resultDiv.innerHTML = '<div class="alert alert-success">' + data.message + '</div>';
-                btnInscrire.disabled = true;
-                btnText.textContent = 'Inscription réussie';
-                setTimeout(function() { window.location.reload(); }, 5000);
-            } else {
-                resultDiv.innerHTML = '<div class="alert alert-danger">' + data.message + '</div>';
+        function soumettreNonAdherent(listeAttente) {
+            const formData = new FormData(formNonAdhérent);
+            formData.append('uuid', "{{ lien.uuid }}");
+            if (listeAttente) {
+                formData.append('liste_attente', '1');
+            }
+            fetch('/api/inscrire-non-membre/', {
+                method: 'POST',
+                body: formData
+            })
+            .then(r => r.json())
+            .then(data => {
+                btnSpinner.style.display = 'none';
+                if (data.success) {
+                    resultDiv.innerHTML = '<div class="alert alert-success">' + data.message + '</div>';
+                    btnInscrire.disabled = true;
+                    btnText.textContent = data.liste_attente ? 'Inscrit en liste d\'attente' : 'Inscription réussie';
+                    setTimeout(function() { window.location.reload(); }, 5000);
+                } else if (data.liste_attente_proposee) {
+                    resultDiv.innerHTML =
+                        '<div class="alert alert-warning">' + data.message +
+                        '<div class="mt-2"><button type="button" class="btn btn-warning" id="btn-liste-attente-non-adherent">Oui, m\'inscrire en liste d\'attente</button></div></div>';
+                    btnInscrire.disabled = false;
+                    btnText.textContent = 'S\'inscrire';
+                    const btnAttente = document.getElementById('btn-liste-attente-non-adherent');
+                    if (btnAttente) {
+                        btnAttente.onclick = function() {
+                            btnInscrire.disabled = true;
+                            btnSpinner.style.display = 'inline-block';
+                            btnText.textContent = 'Inscription en cours...';
+                            resultDiv.innerHTML = '';
+                            soumettreNonAdherent(true);
+                        };
+                    }
+                } else {
+                    resultDiv.innerHTML = '<div class="alert alert-danger">' + data.message + '</div>';
+                    btnInscrire.disabled = false;
+                    btnText.textContent = 'S\'inscrire';
+                }
+            })
+            .catch(() => {
+                btnSpinner.style.display = 'none';
                 btnInscrire.disabled = false;
                 btnText.textContent = 'S\'inscrire';
-            }
-        })
-        .catch(() => {
-            // Masquer le spinner et réactiver le bouton en cas d'erreur
-            btnSpinner.style.display = 'none';
-            btnInscrire.disabled = false;
-            btnText.textContent = 'S\'inscrire';
-            resultDiv.innerHTML = '<div class="alert alert-danger">Erreur lors de l\'inscription.</div>';
-        });
+                resultDiv.innerHTML = '<div class="alert alert-danger">Erreur lors de l\'inscription.</div>';
+            });
+        }
+        soumettreNonAdherent(false);
         return false;
     };
 </script>

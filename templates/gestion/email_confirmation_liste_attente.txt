@@ -1,0 +1,9 @@
+Bonjour {{ personne.prenom }},
+
+Le nombre maximum d'inscrits est atteint pour la séance du {{ seance.date|date:'d/m/Y' }} ({{ seance.lieu.nom }}).
+Tu as bien été inscrit(e) sur la liste d'attente : tu seras contacté(e) en cas de désistement.
+
+
+Merci et à bientôt sous l'eau !
+Subaquatiquement,
+Mouss.

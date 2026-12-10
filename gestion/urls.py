@@ -203,6 +203,7 @@ urlpatterns = [
     path('api/details-non-adherent/<int:adherent_id>/', views.api_details_non_adherent, name='api_details_non_adherent'),
     path('api/inscrire-non-membre/', views.api_inscrire_non_membre, name='api_inscrire_non_membre'),
     path('inscription/<int:inscription_id>/supprimer/', views.supprimer_inscription_seance, name='supprimer_inscription_seance'),
+    path('liste-attente/<int:attente_id>/supprimer/', views.supprimer_liste_attente_seance, name='supprimer_liste_attente_seance'),
     path('envoyer-mail-inscription/', views.envoyer_mail_inscription, name='envoyer_mail_inscription'),
     path('adherents/inscription/2025-2026/', inscription_views.inscription_saison_fermee, name='adherent_public_create_2025_2026'),
     # Export Excel des inscrits (admin)
